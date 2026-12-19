@@ -623,7 +623,9 @@ exports.getOfflineCatalog = async (req, res) => {
       `SELECT p.id AS product_id, p.name, p.base_price,
               pv.id AS variant_id, pv.sku, pv.size, pv.color, pv.barcode,
               COALESCE(pv.variant_price, p.base_price) AS price,
-              COALESCE(i.stock_qty, 0) AS stock_qty
+              pv.stated_price,
+              COALESCE(i.stock_qty, 0) AS stock_qty,
+              (i.id IS NOT NULL) AS is_active_here
        FROM products p
        JOIN product_variants pv ON p.id = pv.product_id AND pv.is_active = true
        LEFT JOIN inventory i ON pv.id = i.variant_id AND i.branch_id = $1 AND i.is_active = true

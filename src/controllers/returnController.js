@@ -91,6 +91,10 @@ exports.processReturn = async (req, res) => {
   if (refundMethod && !validMethods.includes(refundMethod)) {
     return res.status(400).json({ error: "Invalid refund method" });
   }
+  if (reason != null && (typeof reason !== "string" || reason.length > 255)) {
+    return res.status(400).json({ error: "Reason must be 255 characters or fewer" });
+  }
+  const savedMethod = refundMethod || "exchange";
 
   const client = await pool.connect();
   try {
@@ -160,7 +164,7 @@ exports.processReturn = async (req, res) => {
     const returnRes = await client.query(
       `INSERT INTO returns (original_sale_id, branch_id, processed_by, reason, refund_amount, refund_method)
        VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at`,
-      [saleId, branchId, req.user.id, reason || null, refundTotal, refundMethod || "exchange"],
+      [saleId, branchId, req.user.id, reason || null, refundTotal, savedMethod],
     );
     const returnId = returnRes.rows[0].id;
 
@@ -203,7 +207,7 @@ exports.processReturn = async (req, res) => {
       returnId,
       returnNumber,
       refundAmount: refundTotal,
-      refundMethod: refundMethod || sale.payment_method || "cash",
+      refundMethod: savedMethod,
       originalReceiptNumber: sale.receipt_number,
       createdAt: returnRes.rows[0].created_at,
     });
