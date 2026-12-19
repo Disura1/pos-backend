@@ -1,5 +1,30 @@
 const pool = require("../config/db");
 
+const loadSaleForResponse = async (saleId) => {
+  const r = await pool.query(
+    `SELECT s.*, b.branch_name, b.address AS branch_address, b.phone AS branch_phone,
+            COALESCE(u.full_name, u.username) AS cashier_name
+     FROM sales s
+     JOIN branches b ON s.branch_id = b.id
+     LEFT JOIN users u ON s.cashier_id = u.id
+     WHERE s.id = $1`,
+    [saleId],
+  );
+  return r.rows[0];
+};
+
+// An offline sale keeps the time it was really made, but only if the client's
+// value is a sane past time (max 7 days back, 5 min clock-skew allowance).
+const parseOfflineSaleDate = (value) => {
+  if (!value) return null;
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return null;
+  const now = Date.now();
+  if (d.getTime() > now + 5 * 60 * 1000) return null;
+  if (d.getTime() < now - 7 * 24 * 60 * 60 * 1000) return null;
+  return d.toISOString();
+};
+
 exports.checkout = async (req, res) => {
   const {
     cart,
@@ -9,7 +34,14 @@ exports.checkout = async (req, res) => {
     amountTendered,
     branchId,
     note,
+    clientRef,
+    saleDate,
   } = req.body;
+  const safeClientRef =
+    typeof clientRef === "string" && clientRef.length > 0 && clientRef.length <= 64
+      ? clientRef
+      : null;
+  const safeSaleDate = parseOfflineSaleDate(saleDate);
 
   // Input validation
   if (!Array.isArray(cart) || cart.length === 0)
@@ -42,6 +74,32 @@ exports.checkout = async (req, res) => {
   }
 
   const cashierId = req.user.id;
+
+  // Retry / offline-sync of a sale we already saved: return it, don't duplicate it.
+  const replayExisting = async () => {
+    if (!safeClientRef) return false;
+    const existing = await pool.query(
+      "SELECT id, receipt_number FROM sales WHERE client_ref = $1 AND cashier_id = $2",
+      [safeClientRef, cashierId],
+    );
+    if (!existing.rows.length) return false;
+    const saleId = existing.rows[0].id;
+    res.json({
+      success: true,
+      saleId,
+      receiptNumber: existing.rows[0].receipt_number,
+      sale: await loadSaleForResponse(saleId),
+      duplicate: true,
+    });
+    return true;
+  };
+  try {
+    if (await replayExisting()) return;
+  } catch (err) {
+    console.error("Checkout replay lookup error:", err.message);
+    return res.status(500).json({ error: "Checkout failed. Please try again." });
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -112,8 +170,9 @@ exports.checkout = async (req, res) => {
     const saleRes = await client.query(
       `INSERT INTO sales
          (branch_id, cashier_id, subtotal, discount_id, discount_amount,
-          total_amount, payment_method, amount_tendered, change_amount, note)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+          total_amount, payment_method, amount_tendered, change_amount, note,
+          client_ref, sale_date)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,COALESCE($12::timestamptz, NOW())) RETURNING id`,
       [
         safeBranchId,
         cashierId,
@@ -125,6 +184,8 @@ exports.checkout = async (req, res) => {
         tendered,
         Math.max(0, tendered - total),
         note || null,
+        safeClientRef,
+        safeSaleDate,
       ],
     );
     const saleId = saleRes.rows[0].id;
@@ -181,24 +242,22 @@ exports.checkout = async (req, res) => {
 
     await client.query("COMMIT");
 
-    const saleDetails = await pool.query(
-      `SELECT s.*, b.branch_name, b.address AS branch_address, b.phone AS branch_phone,
-              COALESCE(u.full_name, u.username) AS cashier_name
-       FROM sales s
-       JOIN branches b ON s.branch_id = b.id
-       LEFT JOIN users u ON s.cashier_id = u.id
-       WHERE s.id = $1`,
-      [saleId],
-    );
-
     res.json({
       success: true,
       saleId,
       receiptNumber,
-      sale: saleDetails.rows[0],
+      sale: await loadSaleForResponse(saleId),
     });
   } catch (err) {
     await client.query("ROLLBACK");
+    // Two attempts with the same clientRef raced; the other one won — return its sale.
+    if (err.code === "23505" && safeClientRef) {
+      try {
+        if (await replayExisting()) return;
+      } catch (e) {
+        console.error("Checkout replay after conflict error:", e.message);
+      }
+    }
     console.error("Checkout error:", err);
     // err.status is set for expected/validation errors above — safe to show.
     // Anything else is an unexpected DB/server error — hide the details.
