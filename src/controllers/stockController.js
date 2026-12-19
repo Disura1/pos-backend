@@ -7,7 +7,7 @@ exports.getInventory = async (req, res) => {
     const result = await pool.query(
       `
       SELECT
-        i.id, i.stock_qty,
+        i.id, i.stock_qty, i.avg_cost,
         COALESCE(i.low_stock_threshold, 5) AS low_stock_threshold,
         pv.id   AS variant_id, pv.sku, pv.size, pv.color, pv.barcode, pv.variant_price,
         p.id    AS product_id, p.name AS product_name, p.base_price,
