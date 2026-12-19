@@ -9,6 +9,7 @@ const isOwnerOrManager = authorize('Owner', 'Admin', 'Manager');
 router.use(authenticate);
 router.post('/checkout', isCashier,        sc.checkout);
 router.get('/history',                     sc.getHistory);
+router.get('/returns-total',                sc.getReturnsTotal);
 router.get('/:id',                         sc.getSaleDetail);
 
 module.exports = router;

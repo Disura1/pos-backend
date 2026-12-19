@@ -276,6 +276,35 @@ exports.checkout = async (req, res) => {
   }
 };
 
+// Total refunded/exchanged on the given day(s) — counted on the day the return was
+// made (not the day of the original sale), exactly like the manager/owner reports.
+exports.getReturnsTotal = async (req, res) => {
+  let branchId = req.query.branchId ? parseInt(req.query.branchId) : null;
+  if (req.user.role === "Cashier" || req.user.role === "Manager") branchId = req.user.branchId;
+  const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+  const { date, startDate, endDate } = req.query;
+  if ([date, startDate, endDate].some((d) => d && !dateRegex.test(d))) {
+    return res.status(400).json({ error: 'Dates must be in YYYY-MM-DD format' });
+  }
+  try {
+    const result = await pool.query(
+      `
+      SELECT COALESCE(SUM(refund_amount), 0) AS total_returns
+      FROM returns
+      WHERE ($1::int IS NULL OR branch_id = $1::int)
+        AND ($2::date IS NULL OR (created_at AT TIME ZONE 'Asia/Colombo')::date = $2::date)
+        AND ($3::date IS NULL OR (created_at AT TIME ZONE 'Asia/Colombo')::date >= $3::date)
+        AND ($4::date IS NULL OR (created_at AT TIME ZONE 'Asia/Colombo')::date <= $4::date)
+      `,
+      [branchId || null, date || null, startDate || null, endDate || null],
+    );
+    res.json({ total_returns: parseFloat(result.rows[0].total_returns) || 0 });
+  } catch (err) {
+    console.error("getReturnsTotal error:", err.message);
+    res.status(500).json({ error: "Something went wrong. Please try again." });
+  }
+};
+
 exports.getHistory = async (req, res) => {
   let branchId = req.query.branchId ? parseInt(req.query.branchId) : null;
   // Cashiers and Managers can only view their own branch
