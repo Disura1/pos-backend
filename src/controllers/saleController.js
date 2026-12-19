@@ -68,6 +68,13 @@ exports.checkout = async (req, res) => {
         .json({ error: `Invalid quantity for ${item.sku}` });
   }
 
+  if (adhocDiscountAmount != null && adhocDiscountAmount !== '') {
+    const adhoc = Number(adhocDiscountAmount);
+    if (!Number.isFinite(adhoc) || adhoc < 0) {
+      return res.status(400).json({ error: 'Invalid discount amount' });
+    }
+  }
+
   const validPaymentMethods = ['cash', 'card'];
   if (paymentMethod && !validPaymentMethods.includes(paymentMethod)) {
     return res.status(400).json({ error: 'Invalid payment method' });
